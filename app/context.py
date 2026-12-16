@@ -15,6 +15,8 @@ from .db import SurgeryDB
 class CallContext:
     db: SurgeryDB = field(default_factory=SurgeryDB)
     patient: dict | None = None
+    offered_slot: dict | None = None  # the one slot Ava has just offered; "yes" books exactly this
+    offered_ids: set = field(default_factory=set)
     verify_attempts: int = 0
     actions: list[dict] = field(default_factory=list)
     emergency: str | None = None

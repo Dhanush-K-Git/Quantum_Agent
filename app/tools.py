@@ -21,18 +21,19 @@ TOOLS = [
         }, "required": ["full_name", "date_of_birth"]}}},
     {"type": "function", "function": {
         "name": "find_appointment_slots",
-        "description": "List the next available appointment slots.",
+        "description": "Find ONE available appointment slot to offer the caller. It remembers the slot, so booking needs no slot id.",
         "parameters": {"type": "object", "properties": {
-            "appointment_type": {"type": "string", "enum": ["gp", "nurse"]},
+            "appointment_type": {"type": "string", "enum": ["gp", "nurse"], "description": "Default gp"},
             "preferred_day": {"type": "string", "description": "Optional weekday name in English, e.g. Tuesday"},
-        }, "required": ["appointment_type"]}}},
+            "time_of_day": {"type": "string", "enum": ["morning", "afternoon"], "description": "Optional"},
+            "offer_another": {"type": "boolean", "description": "True when the caller declined the slot just offered and wants a different one"},
+        }}}},
     {"type": "function", "function": {
         "name": "book_appointment",
-        "description": "Book a slot the caller has chosen. Needs a verified caller and a short reason.",
+        "description": "Book the slot you just offered (the system remembers which). Needs a verified caller and a short reason.",
         "parameters": {"type": "object", "properties": {
-            "slot_id": {"type": "string"},
             "reason": {"type": "string", "description": "What the appointment is for, in the caller's own words, as a short administrative note. No medical interpretation. If they decline to say, pass 'caller prefers not to say'."},
-        }, "required": ["slot_id", "reason"]}}},
+        }, "required": ["reason"]}}},
     {"type": "function", "function": {
         "name": "get_my_appointments",
         "description": "List the caller's upcoming appointments. Needs a verified caller.",
@@ -99,11 +100,17 @@ def _verify(args: dict, ctx: CallContext) -> dict:
 
 
 def _slots(args: dict, ctx: CallContext) -> dict:
-    kind = args["appointment_type"]
-    slots = ctx.db.free_slots(kind, args.get("preferred_day"))
-    if not slots:
-        return {"ok": True, "slots": [], "instruction": "No slots match. Offer another day or request_callback.", "ui": "No slots found"}
-    return {"ok": True, "slots": slots, "instruction": "Offer at most two options aloud.", "ui": f"Found {len(slots)} {kind.upper()} slots"}
+    kind = args.get("appointment_type") or "gp"
+    exclude = ctx.offered_ids if args.get("offer_another") else ()
+    found = ctx.db.free_slots(kind, args.get("preferred_day"), limit=1, exclude=exclude, part_of_day=args.get("time_of_day"))
+    if not found:
+        return {"ok": True, "slot": None, "instruction": "Nothing matches. Offer a different day or time of day, or request_callback.", "ui": "No matching slot"}
+    slot = found[0]
+    ctx.offered_slot = slot
+    ctx.offered_ids.add(slot["slot_id"])
+    return {"ok": True, "slot": {"when": slot["when"], "type": slot["kind"]},
+            "instruction": "Offer ONLY this slot, e.g. 'I have <when>. Does that suit you?'. If they say yes, call book_appointment (no slot id).",
+            "ui": f"Offered {slot['kind'].upper()}: {slot['when']}"}
 
 
 def _book(args: dict, ctx: CallContext) -> dict:
@@ -112,9 +119,17 @@ def _book(args: dict, ctx: CallContext) -> dict:
         # Enforced here, not just in the prompt: a booking with no reason is not complete.
         return {"ok": False, "error": "reason_missing", "ui": "Blocked: no reason for the appointment",
                 "instruction": "Ask the caller briefly what the appointment is for. If they decline, use 'caller prefers not to say'."}
-    slot = ctx.db.book(ctx.patient["id"], args["slot_id"], reason)
+    # The model never picks the slot: the one just offered is booked. (A slot id is only used if nothing was
+    # offered, which keeps direct use of the tool working.)
+    target = (ctx.offered_slot or {}).get("slot_id") or args.get("slot_id")
+    if not target:
+        return {"ok": False, "error": "no_slot_offered", "ui": "Blocked: no slot offered yet",
+                "instruction": "Call find_appointment_slots first, offer the slot, and wait for the caller to agree."}
+    slot = ctx.db.book(ctx.patient["id"], target, reason)
     if not slot:
-        return {"ok": False, "error": "slot_unavailable", "instruction": "Apologise and offer other slots.", "ui": "Slot unavailable"}
+        ctx.offered_slot = None
+        return {"ok": False, "error": "slot_unavailable", "instruction": "Call find_appointment_slots again and offer the new slot.", "ui": "Slot unavailable"}
+    ctx.offered_slot, ctx.offered_ids = None, set()
     ctx.log("appointment_booked", f"booked {slot['kind'].upper()} appointment on {slot['when']} (reason: {reason})")
     return {"ok": True, "booked": slot, "ui": f"Booked {slot['kind'].upper()}: {slot['when']}",
             "card": {"kind": "appointment", "title": f"{slot['kind'].upper()} appointment", "detail": f"{slot['when']}. Reason: {reason}", "status": "Booked"}}

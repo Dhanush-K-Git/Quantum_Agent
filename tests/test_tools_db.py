@@ -145,3 +145,42 @@ def test_calling_on_behalf_records_both_people_and_flags_permission_check():
                                       "caller_relationship": "Asha Rao, daughter"}, c)
     assert "on behalf of Meera Rao" in r["card"]["detail"] and "must check permission" in r["card"]["detail"]
     assert c.patient is None  # nothing was verified or changed
+
+
+# ---- one offered slot, never chosen by the model (regression for "slot no longer available" loop) ----
+def test_only_one_slot_is_offered_and_remembered():
+    c = ctx()
+    r = run_tool("find_appointment_slots", {"appointment_type": "gp"}, c)
+    assert r["slot"]["when"].startswith("Monday 14 December") and "slots" not in r
+    assert c.offered_slot["when"] == r["slot"]["when"]
+
+
+def test_yes_books_exactly_the_offered_slot_even_if_the_model_passes_a_wrong_id():
+    c = ctx()
+    verify(c)
+    offered = run_tool("find_appointment_slots", {"appointment_type": "gp"}, c)["slot"]["when"]
+    booked = run_tool("book_appointment", {"slot_id": "GP-999-made-up", "reason": "check-up"}, c)
+    assert booked["ok"] is True and booked["booked"]["when"] == offered
+    assert c.offered_slot is None
+    again = run_tool("book_appointment", {"reason": "check-up"}, c)  # nothing is on offer any more
+    assert again["error"] == "no_slot_offered"
+
+
+def test_declined_slot_is_replaced_by_a_different_one():
+    c = ctx()
+    first = run_tool("find_appointment_slots", {"appointment_type": "gp"}, c)["slot"]["when"]
+    second = run_tool("find_appointment_slots", {"appointment_type": "gp", "offer_another": True}, c)["slot"]["when"]
+    third = run_tool("find_appointment_slots", {"appointment_type": "gp", "offer_another": True}, c)["slot"]["when"]
+    assert len({first, second, third}) == 3
+
+
+def test_day_and_time_of_day_preferences_filter_the_single_offer():
+    c = ctx()
+    afternoon = run_tool("find_appointment_slots", {"appointment_type": "gp", "time_of_day": "afternoon"}, c)["slot"]["when"]
+    assert int(afternoon.split(" at ")[1].split(":")[0]) >= 12
+    morning = run_tool("find_appointment_slots", {"appointment_type": "gp", "time_of_day": "morning"}, c)["slot"]["when"]
+    assert int(morning.split(" at ")[1].split(":")[0]) < 12
+    wed = run_tool("find_appointment_slots", {"preferred_day": "Wednesday"}, c)["slot"]["when"]
+    assert wed.startswith("Wednesday")
+    none = run_tool("find_appointment_slots", {"preferred_day": "Saturday"}, c)
+    assert none["slot"] is None and c.offered_slot["when"] == wed  # a miss does not wipe the current offer

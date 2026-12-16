@@ -106,7 +106,7 @@ class SurgeryDB:
         return {"slot_id": slot_id, "kind": row["kind"], "when": spoken_slot(datetime.fromisoformat(row["start"]))}
 
     # ------------------------------------------------------------------- slots
-    def free_slots(self, kind: str, day_name: str | None = None, limit: int = 3) -> list[dict]:
+    def free_slots(self, kind: str, day_name: str | None = None, limit: int = 3, exclude=(), part_of_day: str | None = None) -> list[dict]:
         rows = self.conn.execute(
             "SELECT * FROM slots WHERE kind = ? AND booked_by IS NULL ORDER BY start", (kind,)
         ).fetchall()
@@ -114,6 +114,12 @@ class SurgeryDB:
         for r in rows:
             start = datetime.fromisoformat(r["start"])
             if day_name and start.strftime("%A").lower() != day_name.strip().lower():
+                continue
+            if r["id"] in exclude:
+                continue
+            if part_of_day == "morning" and start.hour >= 12:
+                continue
+            if part_of_day == "afternoon" and start.hour < 12:
                 continue
             out.append({"slot_id": r["id"], "kind": kind, "when": spoken_slot(start)})
             if len(out) == limit:
