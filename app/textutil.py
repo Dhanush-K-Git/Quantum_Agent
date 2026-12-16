@@ -30,7 +30,8 @@ def detect_lang(text: str, default: str = "en") -> str:
 
 def clean_for_speech(text: str) -> str:
     """Strip markdown and emoji so the TTS never reads symbols aloud."""
-    text = _EMOJI.sub("", text)
+    text = _EMOJI.sub("", text).replace("\u2026", ".")
+    text = re.sub(r"\.(\s*\.){1,}", ".", text)  # "please......." becomes "please."
     text = _MARKDOWN.sub("", text)
     return re.sub(r"\s+", " ", text).strip()
 

@@ -40,6 +40,7 @@ class TurnState(TypedDict):
 class Brain:
     def __init__(self, groq: GroqClient, settings: Settings, ctx: CallContext):
         self.groq, self.settings, self.ctx = groq, settings, ctx
+        self._asked = False  # has a question already been put to the caller in this turn?
         graph = StateGraph(TurnState)
         graph.add_node("agent", self._agent)
         graph.add_node("tools", self._tools)
@@ -52,9 +53,21 @@ class Brain:
         messages = [{"role": "system", "content": build_system_prompt(self.settings, lang_pref, self.ctx)}]
         messages.extend(history[-self.settings.max_history :])
         self.ctx.begin_turn()
+        self._asked = False
         state: TurnState = {"messages": messages, "iterations": 0, "pending": []}
         async for event in self.graph.astream(state, stream_mode="custom"):
             yield event
+
+    def _until_first_question(self, delta: str) -> str:
+        """Voice rule enforced in code: once Ava has asked the caller a question, she says nothing more
+        this turn (tools still run). The caller must answer before anything else is useful, and models
+        like to ask the same question again after every tool round."""
+        if self._asked:
+            return ""
+        if "?" in delta:
+            self._asked = True
+            return delta[: delta.index("?") + 1]
+        return delta
 
     # ------------------------------------------------------------------- nodes
     async def _agent(self, state: TurnState) -> dict:
@@ -64,12 +77,14 @@ class Brain:
         for attempt in range(2):
             try:
                 async with aclosing(
-                    self.groq.chat_events(state["messages"], tools=TOOLS, temperature=0.3 if attempt == 0 else 0.1)
+                    self.groq.chat_events(state["messages"], tools=TOOLS, temperature=0.2 if attempt == 0 else 0.1)
                 ) as stream:
                     async for kind, value in stream:
                         if kind == "text":
-                            text_parts.append(value)
-                            write({"type": "text", "delta": value})
+                            piece = self._until_first_question(value)
+                            if piece:
+                                text_parts.append(piece)
+                                write({"type": "text", "delta": piece})
                         elif kind == "tool_calls":
                             tool_calls = value
                 break

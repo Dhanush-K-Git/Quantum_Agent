@@ -61,7 +61,7 @@ UNCLEAR = {
 BROWSER_LANG = {"en": "en-GB", "hi": "hi-IN"}
 
 
-MAX_SENTENCES_PER_TURN = 8
+MAX_SENTENCES_PER_TURN = 4
 
 
 def _is_repeat(sentence: str, spoken: list[str]) -> bool:

@@ -238,3 +238,59 @@ def test_failed_verification_tells_staff_what_was_heard():
     assert again["verified"] is False and c.verify_attempts == 2
     again2 = run_tool("verify_patient", {"full_name": "x", "date_of_birth": "1 Jan 2000"}, c)
     assert again2["error"] == "already_tried_this_turn" and c.verify_attempts == 2
+
+
+# ---- one question per turn (regression for the repeated-question reply) -----------------------
+def _spoken_after_turn(groq):
+    async def scenario():
+        tts = FakeTTS()
+        ws, s = make(groq, tts)
+        runner = asyncio.create_task(s.run())
+        await start_call(ws)
+        ws.push_audio()
+        assert await wait_for(lambda: turn_done(ws, 1))
+        ws.disconnect()
+        await runner
+        return [t for t, _ in tts.spoken][1:], groq, ws  # [1:] skips the greeting
+    return asyncio.run(scenario())
+
+
+def test_question_is_asked_once_even_across_tool_rounds():
+    """The reply in the screenshot: the same question asked three ways after a tool call."""
+    groq = FakeGroq(transcript="Can I book an appointment? Is there a slot available?", responses=[
+        [("text", "Sure, could you tell me in a few words what the appointment is for? Just a brief reason, please. "),
+         tool_call("find_appointment_slots", appointment_type="gp")],
+        [("text", "Could you let me know the reason for the appointment in a few words? I'm sorry, I didn't catch that.")],
+    ])
+    said, groq, ws = _spoken_after_turn(groq)
+    assert said == ["Sure, could you tell me in a few words what the appointment is for?"]
+    assert len(groq.calls) == 2  # the tool still ran and the model still saw the result
+    assert [e["name"] for e in ws.of("tool_event")] == ["find_appointment_slots"]
+
+
+def test_text_after_the_first_question_in_one_reply_is_dropped():
+    groq = FakeGroq(responses=[[("text", "What is it for? Just a brief reason please. Also, which day suits you?")]])
+    said, _, _ = _spoken_after_turn(groq)
+    assert said == ["What is it for?"]
+
+
+def test_statement_then_question_across_tool_rounds_is_fully_spoken():
+    groq = FakeGroq(responses=[
+        [("text", "Let me check that for you. "), tool_call("find_appointment_slots", appointment_type="gp")],
+        [("text", "I have Tuesday at ten thirty or Wednesday at two. Which suits you?")],
+    ])
+    said, _, _ = _spoken_after_turn(groq)
+    assert said == ["Let me check that for you.", "I have Tuesday at ten thirty or Wednesday at two.", "Which suits you?"]
+
+
+def test_stray_ellipses_are_cleaned_before_speech():
+    from app.textutil import clean_for_speech
+    assert clean_for_speech("Just a brief reason, please.......Could you say") == "Just a brief reason, please.Could you say"
+    assert clean_for_speech("Well\u2026 okay") == "Well. okay"
+
+
+def test_prompt_is_short_and_states_the_one_question_rule():
+    from app.prompts import build_system_prompt
+    prompt = build_system_prompt(Settings(groq_api_key="x"))
+    assert "at most ONE question" in prompt and "in this order" in prompt
+    assert len(prompt.split()) < 520
