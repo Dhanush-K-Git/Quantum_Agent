@@ -35,7 +35,9 @@ def test_booking_blocked_until_verified():
 def test_three_failed_verifications_lock_and_point_to_human():
     c = ctx()
     for _ in range(3):
+        c.begin_turn()  # each real attempt follows a new caller utterance
         assert verify(c, "Nobody Here", "2000-01-01")["verified"] is False
+    c.begin_turn()
     r = verify(c)  # even the correct details are refused now
     assert r["error"] == "too_many_attempts" and "transfer_to_human" in r["instruction"]
 

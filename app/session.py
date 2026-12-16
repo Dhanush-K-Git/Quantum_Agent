@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from difflib import SequenceMatcher
 import logging
 import time
 from contextlib import aclosing
@@ -58,6 +59,15 @@ UNCLEAR = {
     "hi": "माफ़ कीजिए, मैं ठीक से सुन नहीं पाई। क्या आप दोबारा बोल सकते हैं?",
 }
 BROWSER_LANG = {"en": "en-GB", "hi": "hi-IN"}
+
+
+MAX_SENTENCES_PER_TURN = 8
+
+
+def _is_repeat(sentence: str, spoken: list[str]) -> bool:
+    """True if this sentence says (nearly) what was already said earlier in the same reply."""
+    low = sentence.lower()
+    return any(SequenceMatcher(None, low, earlier.lower()).ratio() >= 0.7 for earlier in spoken)
 
 
 def _ms(start: float) -> int:
@@ -326,6 +336,7 @@ class CallSession:
         producer = asyncio.create_task(produce())
         spoken: list[str] = []
         stopped_early = False
+        repeats = 0
         try:
             seq = 0
             while True:
@@ -344,6 +355,14 @@ class CallSession:
                 clean = clean_for_speech(str(value))
                 if not clean:
                     continue
+                if _is_repeat(clean, spoken):
+                    # A looping model repeats itself across tool rounds. Say it once, never five times.
+                    repeats += 1
+                    log.warning("suppressed repeated sentence: %s", clean[:60])
+                    if repeats >= 2:
+                        stopped_early = True
+                        break
+                    continue
                 sentence_lang = detect_lang(clean, lang)
                 verdict = guardrails.check_sentence(clean, sentence_lang)
                 if verdict is not None:
@@ -356,7 +375,8 @@ class CallSession:
                 seq += 1
                 spoken.append(clean)
                 await self._agent_line(turn, spoken)
-                if stopped_early:
+                if stopped_early or len(spoken) >= MAX_SENTENCES_PER_TURN:
+                    stopped_early = True
                     break
             if not stopped_early:
                 await producer  # surface any model error

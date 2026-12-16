@@ -23,6 +23,13 @@ class CallContext:
     language: str = "en"
     turns: int = 0
     started_at: float = field(default_factory=time.time)
+    # Reset at the start of every caller utterance (see begin_turn)
+    verify_tried_this_turn: bool = False
+    turn_calls: set = field(default_factory=set)
+
+    def begin_turn(self) -> None:
+        self.verify_tried_this_turn = False
+        self.turn_calls = set()
 
     def log(self, kind: str, detail: str) -> None:
         self.actions.append({"type": kind, "detail": detail})

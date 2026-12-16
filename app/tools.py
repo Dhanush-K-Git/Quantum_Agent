@@ -75,6 +75,13 @@ def _verify(args: dict, ctx: CallContext) -> dict:
     if ctx.verify_attempts >= MAX_VERIFY_ATTEMPTS:
         return {"ok": False, "verified": False, "error": "too_many_attempts",
                 "instruction": "Call transfer_to_human.", "ui": "Identity check locked"}
+    if ctx.verify_tried_this_turn:
+        # The model must not retry on its own with the same words: new details can only come from the caller.
+        return {"ok": False, "verified": False, "error": "already_tried_this_turn",
+                "instruction": "You already checked once for this message and it failed. Do NOT call verify_patient again. "
+                               "Reply once: ask the caller to say their full name and date of birth again, slowly, or to spell their name. Then stop and wait.",
+                "ui": "Waiting for the caller to repeat their details"}
+    ctx.verify_tried_this_turn = True
     ctx.verify_attempts += 1
     dob = parse_dob(args["date_of_birth"])
     patient = ctx.db.find_patient(args["full_name"], dob) if dob else None
@@ -86,7 +93,9 @@ def _verify(args: dict, ctx: CallContext) -> dict:
     left = MAX_VERIFY_ATTEMPTS - ctx.verify_attempts
     hint = "Ask them to repeat their full name and date of birth." if left else "Call transfer_to_human."
     # Deliberately does not say which field was wrong.
-    return {"ok": False, "verified": False, "attempts_left": left, "instruction": hint, "ui": "Identity check failed"}
+    heard = f"{args.get('full_name', '?')}, {dob or args.get('date_of_birth', '?')}"
+    return {"ok": False, "verified": False, "attempts_left": left, "instruction": hint,
+            "ui": f"Identity check failed. Ava heard: {heard}"}
 
 
 def _slots(args: dict, ctx: CallContext) -> dict:

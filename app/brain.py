@@ -51,6 +51,7 @@ class Brain:
     async def run_turn(self, history: list[dict], lang_pref: str) -> AsyncIterator[dict]:
         messages = [{"role": "system", "content": build_system_prompt(self.settings, lang_pref, self.ctx)}]
         messages.extend(history[-self.settings.max_history :])
+        self.ctx.begin_turn()
         state: TurnState = {"messages": messages, "iterations": 0, "pending": []}
         async for event in self.graph.astream(state, stream_mode="custom"):
             yield event
@@ -95,7 +96,14 @@ class Brain:
                 args = json.loads(call["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
-            result = run_tool(name, args, self.ctx)
+            call_key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
+            if call_key in self.ctx.turn_calls:
+                # The model repeated an identical call within one reply. Never run it twice.
+                result = {"ok": False, "error": "duplicate_call", "ui": f"Repeated {name} call ignored",
+                          "instruction": "You already did exactly this in this reply. Do not call it again. Answer the caller now."}
+            else:
+                self.ctx.turn_calls.add(call_key)
+                result = run_tool(name, args, self.ctx)
             write({"type": "tool", "name": name, "ok": bool(result.get("ok")), "summary": result.get("ui", name),
                    "card": result.get("card")})
             if name == "flag_emergency" and self.ctx.emergency:

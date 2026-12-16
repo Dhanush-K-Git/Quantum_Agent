@@ -201,3 +201,40 @@ def test_hourly_call_cap_protects_the_shared_quota():
             pass
         with client.websocket_connect("/ws/call") as ws:
             assert "hourly call limit" in ws.receive_json()["message"]
+
+
+def test_looping_model_cannot_retry_verification_or_repeat_itself():
+    """Regression for the live failure: the model re-called verify_patient with the same failing details
+    several times in one reply and apologised each time, producing a minute-long monologue."""
+    async def scenario():
+        bad = tool_call("verify_patient", full_name="Danesh Koomar", date_of_birth="1999-05-20")
+        ask = ("text", "Sorry, I didn't catch that. Could you please repeat your full name and date of birth? ")
+        groq = FakeGroq(transcript="my name is Dhanush Kumar, born twentieth of May 1999",
+                        responses=[[ask, bad], [ask, bad], [ask, bad], [ask, bad],
+                                   [("text", "I'm still unable to verify you. Could you spell your name?")]])
+        tts = FakeTTS()
+        ws, s = make(groq, tts)
+        runner = asyncio.create_task(s.run())
+        await start_call(ws)
+        ws.push_audio()
+        assert await wait_for(lambda: turn_done(ws, 1))
+        ws.disconnect()
+        await runner
+        assert s.ctx.verify_attempts == 1  # one real attempt, not four
+        said = [t for t, _ in tts.spoken if t != tts.spoken[0][0]]
+        assert len(said) <= 3, said  # the apology is spoken once, not on every loop
+        assert len({t.lower() for t in said}) == len(said)
+    asyncio.run(scenario())
+
+
+def test_failed_verification_tells_staff_what_was_heard():
+    from app.db import SurgeryDB
+    from app.tools import run_tool
+    c = CallContext(db=SurgeryDB())
+    r = run_tool("verify_patient", {"full_name": "Danesh Koomar", "date_of_birth": "20 May 1999"}, c)
+    assert "Ava heard: Danesh Koomar, 1999-05-20" in r["ui"]
+    c.begin_turn()
+    again = run_tool("verify_patient", {"full_name": "Danesh Koomar", "date_of_birth": "20 May 1999"}, c)
+    assert again["verified"] is False and c.verify_attempts == 2
+    again2 = run_tool("verify_patient", {"full_name": "x", "date_of_birth": "1 Jan 2000"}, c)
+    assert again2["error"] == "already_tried_this_turn" and c.verify_attempts == 2
